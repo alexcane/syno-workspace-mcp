@@ -32,7 +32,7 @@ server, asks for the address and the access token, and configures the clients.
 Paste this into your agent:
 
 ```text
-Read https://raw.githubusercontent.com/alexcane/syno-workspace-mcp/v1.2.2/llms-install.md and follow the instructions to connect syno-workspace-mcp.
+Read https://raw.githubusercontent.com/alexcane/syno-workspace-mcp/v1.3.0/llms-install.md and follow the instructions to connect syno-workspace-mcp.
 ```
 
 [`llms-install.md`](llms-install.md) is plain text that humans can read too:
