@@ -127,3 +127,29 @@ def test_template_placeholders_are_rejected(
     errors = exc_info.value.errors()
     assert [error["loc"] for error in errors] == [(variable.lower(),)]
     assert "CHANGE_ME placeholder" in errors[0]["msg"]
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("workspace", "workspace"),
+        (" /team-folders/workspace/ ", "workspace"),
+        ("", None),
+    ],
+)
+def test_default_folder_is_a_team_folder_name(
+    env: dict[str, str], monkeypatch: pytest.MonkeyPatch, raw: str, expected: str | None
+) -> None:
+    monkeypatch.setenv("SYNO_DEFAULT_FOLDER", raw)
+
+    assert load().syno_default_folder == expected
+
+
+@pytest.mark.parametrize("raw", ["/mydrive", "a/b", ".."])
+def test_default_folder_rejects_paths(
+    env: dict[str, str], monkeypatch: pytest.MonkeyPatch, raw: str
+) -> None:
+    monkeypatch.setenv("SYNO_DEFAULT_FOLDER", raw)
+
+    with pytest.raises(ValidationError, match="name of a Drive team folder"):
+        load()

@@ -13,7 +13,7 @@ from fastmcp import Context, FastMCP
 from fastmcp.exceptions import ToolError
 from pydantic import BaseModel, ConfigDict, Field
 
-from syno_workspace_mcp.clients.drive import DriveClient, normalize_drive_path
+from syno_workspace_mcp.clients.drive import TEAM_FOLDERS_ROOT, DriveClient
 from syno_workspace_mcp.clients.spreadsheet import (
     BatchAction,
     CellValue,
@@ -55,7 +55,8 @@ Name = Annotated[
 RegistryPath = Annotated[
     str | None,
     Field(
-        description="Drive path of the .osheet, e.g. '/team-folders/labs/x.osheet'. "
+        description="Drive path of the .osheet, e.g. '/team-folders/NAME/x.osheet' or a path "
+        "relative to the default folder. "
         "Alone it identifies the file; with name it picks between same-name registered files"
     ),
 ]
@@ -125,6 +126,7 @@ class CreateResult(BaseModel):
     success: bool
     file_id: str
     name: str
+    path: str = Field(description="Drive path of the new .osheet")
 
 
 class AddSheetResult(BaseModel):
@@ -247,7 +249,7 @@ async def _resolve(ctx: Context, file_id: str | None, name: str | None, path: st
     """Spreadsheet ID from `file_id`, a registered `name`, or a Drive `path` alone."""
     if file_id is not None and file_id.strip():
         return parse_spreadsheet_id(file_id)
-    drive_path = normalize_drive_path(path) if path else None
+    drive_path = _drive(ctx).resolve_path(path) if path else None
     if name is not None and name.strip():
         return _registry(ctx).resolve(name.strip(), drive_path)
     if drive_path is not None:
@@ -294,15 +296,21 @@ def _cells(values: list[list[Any]]) -> int:
     return sum(len(row) for row in values)
 
 
-def register_spreadsheet_tools(mcp: FastMCP) -> None:
+def register_spreadsheet_tools(mcp: FastMCP, default_folder_path: str = TEAM_FOLDERS_ROOT) -> None:
+    """Register the Spreadsheet tools; folder parameters default to `default_folder_path`."""
+
     # Read ---------------------------------------------------------------------
 
     @mcp.tool(name="spreadsheet_list", annotations=READ_ONLY, tags={"spreadsheet"})
     async def spreadsheet_list(
         ctx: Context,
         folder_path: Annotated[
-            str, Field(description="Drive folder, e.g. '/mydrive' or '/team-folders/NAME'")
-        ] = "/mydrive",
+            str,
+            Field(
+                description="Folder in a team folder: '/team-folders/NAME/...' or a path "
+                "relative to the default folder"
+            ),
+        ] = default_folder_path,
         limit: Annotated[int, Field(ge=1, le=200)] = 50,
         offset: Annotated[int, Field(ge=0)] = 0,
     ) -> SpreadsheetFileList:
@@ -470,7 +478,7 @@ def register_spreadsheet_tools(mcp: FastMCP) -> None:
         """
         try:
             parsed_id = parse_spreadsheet_id(spreadsheet_id)
-            drive_path = normalize_drive_path(path) if path else None
+            drive_path = _drive(ctx).resolve_path(path) if path else None
             info = await _ss(ctx).get_info(parsed_id)
             entry = _registry(ctx).register(name, parsed_id, path=drive_path, source="manual")
         except SynologyError as error:
@@ -483,17 +491,28 @@ def register_spreadsheet_tools(mcp: FastMCP) -> None:
     async def spreadsheet_create(
         ctx: Context,
         name: Annotated[str, Field(min_length=1, description="Spreadsheet name, no extension")],
+        folder_path: Annotated[
+            str,
+            Field(
+                description="Folder to create it in: '/team-folders/NAME/...' or a path "
+                "relative to the default folder"
+            ),
+        ] = default_folder_path,
     ) -> CreateResult:
-        """Create an empty spreadsheet and register it under its name.
+        """Create an empty spreadsheet in a team folder and register it under its name.
 
-        The Spreadsheet API cannot choose the folder: move the file with drive_move_file.
+        If the name is taken in that folder, Drive renames the new file: check `path`.
         """
         try:
+            drive = _drive(ctx)
+            # Check the destination first: nothing is created if it is invalid.
+            folder = await drive.get_folder(folder_path)
             spreadsheet_id = await _ss(ctx).create(name)
-            _registry(ctx).register(name, spreadsheet_id, path=None, source="create")
+            new_path = await drive.move_new_spreadsheet(spreadsheet_id, folder)
+            _registry(ctx).register(name, spreadsheet_id, path=new_path, source="create")
         except SynologyError as error:
             raise to_tool_error(error) from error
-        return CreateResult(success=True, file_id=spreadsheet_id, name=name)
+        return CreateResult(success=True, file_id=spreadsheet_id, name=name, path=new_path)
 
     @mcp.tool(name="spreadsheet_add_sheet", annotations=WRITE, tags={"spreadsheet"})
     async def spreadsheet_add_sheet(

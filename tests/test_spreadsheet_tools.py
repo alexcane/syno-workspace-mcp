@@ -15,6 +15,7 @@ from syno_workspace_mcp.server import create_server
 from syno_workspace_mcp.store import SpreadsheetRegistry
 
 from .conftest import FakeDsm, FakeSpreadsheetApi, json_body, load_fixture
+from .test_drive_write_tools import DsmScript
 
 SID = "AbCdEf1234567890GhIjKl"
 BASE = f"/spreadsheets/{SID}"
@@ -517,16 +518,88 @@ async def test_register_rejects_path_outside_drive(
 # Write ------------------------------------------------------------------------
 
 
-async def test_create_registers_the_new_file(
-    mcp: FastMCP, fake_ss: FakeSpreadsheetApi, registry: SpreadsheetRegistry
+FILES = "SYNO.SynologyDrive.Files"
+LABS = {"file_id": "500", "name": "labs", "display_path": "/team-folders/labs", "type": "dir"}
+
+
+def dsm_ok(data: dict[str, Any]) -> httpx.Response:
+    return httpx.Response(200, json={"success": True, "data": data})
+
+
+def osheets(*records: dict[str, Any]) -> httpx.Response:
+    return dsm_ok({"total": len(records), "items": list(records)})
+
+
+@pytest.fixture
+def created_flow(fake_dsm: FakeDsm) -> DsmScript:
+    """Drive side of spreadsheet_create: check the folder, find the file, move it."""
+    in_mydrive = drive_file("Budget.osheet", SID) | {
+        "file_id": "601",
+        "display_path": "/mydrive/Budget.osheet",
+    }
+    moved = drive_file("Budget.osheet", SID) | {"file_id": "602"}
+    script = DsmScript()
+    script.on(FILES, "get", dsm_ok(LABS))
+    script.on(FILES, "list", osheets(drive_file("other.osheet", "zzz"), in_mydrive), osheets(moved))
+    script.on(FILES, "move", dsm_ok({"async_task_id": "t1"}))
+    script.on("SYNO.SynologyDrive.Tasks", "get", dsm_ok({"status": "finished", "result": {}}))
+    fake_dsm.entry.mock(side_effect=script)
+    return script
+
+
+async def test_create_moves_the_new_file_to_the_default_folder(
+    mcp: FastMCP,
+    fake_ss: FakeSpreadsheetApi,
+    registry: SpreadsheetRegistry,
+    created_flow: DsmScript,
 ) -> None:
     fake_ss.on("POST", "/spreadsheets/create", ok({"spreadsheetId": SID}))
 
     result = await call(mcp, "spreadsheet_create", {"name": "Budget"})
 
     assert json_body(fake_ss.call()) == {"name": "Budget"}
-    assert result == {"success": True, "file_id": SID, "name": "Budget"}
+    # The API creates it at the root of /mydrive (verified on the NAS): found there by
+    # its Spreadsheet ID, moved, then found again since the move changes its Drive ID.
+    assert created_flow.params(FILES, "get")["path"] == "/team-folders/labs"
+    assert created_flow.params(FILES, "list", 0)["path"] == "/mydrive"
+    assert json.loads(created_flow.params(FILES, "move")["files"]) == ["id:601"]
+    assert json.loads(created_flow.params(FILES, "move")["to_parent_folder"]) == "id:500"
+    assert created_flow.params(FILES, "list", 1)["path"] == "/team-folders/labs"
+    assert result == {
+        "success": True,
+        "file_id": SID,
+        "name": "Budget",
+        "path": "/team-folders/labs/Budget.osheet",
+    }
     assert registry.resolve("Budget") == SID
+    assert registry.find_by_path("/team-folders/labs/Budget.osheet") is not None
+
+
+async def test_create_checks_the_folder_before_creating(
+    mcp: FastMCP, fake_dsm: FakeDsm, fake_ss: FakeSpreadsheetApi
+) -> None:
+    message = await call_error(
+        mcp, "spreadsheet_create", {"name": "Budget", "folder_path": "/mydrive"}
+    )
+
+    assert "outside the Drive team folders" in message
+    assert fake_ss.calls == []
+    assert fake_dsm.entry.call_count == 0
+
+
+async def test_create_reports_a_file_it_cannot_find(
+    mcp: FastMCP, fake_dsm: FakeDsm, fake_ss: FakeSpreadsheetApi
+) -> None:
+    script = DsmScript()
+    script.on(FILES, "get", dsm_ok(LABS))
+    script.on(FILES, "list", osheets(drive_file("other.osheet", "zzz")))
+    fake_dsm.entry.mock(side_effect=script)
+    fake_ss.on("POST", "/spreadsheets/create", ok({"spreadsheetId": SID}))
+
+    message = await call_error(mcp, "spreadsheet_create", {"name": "Budget"})
+
+    assert f"spreadsheet {SID} was created but not found" in message
+    assert (FILES, "move") not in script.methods()
 
 
 async def test_add_sheet(mcp: FastMCP, fake_ss: FakeSpreadsheetApi) -> None:
@@ -752,7 +825,7 @@ async def test_failed_delete_keeps_registry(
 
 
 async def test_registry_file_lives_in_data_dir(
-    mcp: FastMCP, fake_ss: FakeSpreadsheetApi, settings: Settings
+    mcp: FastMCP, fake_ss: FakeSpreadsheetApi, settings: Settings, created_flow: DsmScript
 ) -> None:
     fake_ss.on("POST", "/spreadsheets/create", ok({"spreadsheetId": SID}))
 

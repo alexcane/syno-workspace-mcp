@@ -89,6 +89,8 @@ class Settings(BaseSettings):
     syno_ss_api_url: AnyHttpUrl = AnyHttpUrl("http://127.0.0.1:3000")
     syno_ss_dsm_url: AnyHttpUrl | None = None
     syno_modules: Annotated[list[Module], NoDecode] = ["drive", "spreadsheet"]
+    # Team folder the tools work in by default (name only, e.g. `workspace`).
+    syno_default_folder: str | None = None
 
     # MCP HTTP transport
     mcp_host: str = "127.0.0.1"
@@ -138,6 +140,20 @@ class Settings(BaseSettings):
     @classmethod
     def _upper_log_level(cls, value: object) -> object:
         return value.upper() if isinstance(value, str) else value
+
+    @field_validator("syno_default_folder", mode="before")
+    @classmethod
+    def _check_default_folder(cls, value: object) -> object:
+        if not isinstance(value, str):
+            return value
+        # Accept `/team-folders/NAME` as well as the bare name.
+        raw = value.strip()
+        name = raw.removeprefix("/team-folders/").rstrip("/")
+        if not name:
+            return None
+        if "/" in name or "\\" in name or name in (".", ".."):
+            raise ValueError("must be the name of a Drive team folder, e.g. 'workspace'")
+        return name
 
     @field_validator("mcp_auth_token")
     @classmethod

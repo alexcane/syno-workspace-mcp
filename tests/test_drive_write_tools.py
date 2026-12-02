@@ -160,13 +160,23 @@ async def test_all_drive_tools_are_registered_with_annotations(mcp: FastMCP) -> 
 @pytest.mark.parametrize(
     ("tool", "arguments"),
     [
-        ("drive_move_file", {"path": "/mydrive/a.txt", "dest_folder_path": "/mydrive/b"}),
         (
             "drive_move_file",
-            {"path": "/mydrive/a.txt", "dest_folder_path": "/mydrive/b", "confirm": False},
+            {"path": "/team-folders/labs/a.txt", "dest_folder_path": "/team-folders/labs/b"},
         ),
-        ("drive_delete_file", {"path": "/mydrive/a.txt"}),
-        ("drive_delete_file", {"path": "/mydrive/a.txt", "permanent": True, "confirm": False}),
+        (
+            "drive_move_file",
+            {
+                "path": "/team-folders/labs/a.txt",
+                "dest_folder_path": "/team-folders/labs/b",
+                "confirm": False,
+            },
+        ),
+        ("drive_delete_file", {"path": "/team-folders/labs/a.txt"}),
+        (
+            "drive_delete_file",
+            {"path": "/team-folders/labs/a.txt", "permanent": True, "confirm": False},
+        ),
     ],
 )
 async def test_destructive_tools_do_nothing_without_confirm(
@@ -241,7 +251,7 @@ async def test_force_parent_propagates_other_errors(mcp: FastMCP, script: DsmScr
     message = await call_error(
         mcp,
         "drive_create_folder",
-        {"folder_path": "/mydrive/a", "name": "b", "force_parent": True},
+        {"folder_path": "/team-folders/labs/a", "name": "b", "force_parent": True},
     )
 
     assert "permission denied" in message
@@ -251,7 +261,7 @@ async def test_force_parent_propagates_other_errors(mcp: FastMCP, script: DsmScr
 @pytest.mark.parametrize("name", ["", " ", "a/b", "a\\b", ".", ".."])
 async def test_create_folder_rejects_bad_names(mcp: FastMCP, script: DsmScript, name: str) -> None:
     message = await call_error(
-        mcp, "drive_create_folder", {"folder_path": "/mydrive", "name": name}
+        mcp, "drive_create_folder", {"folder_path": "/team-folders/labs", "name": name}
     )
 
     assert "name" in message
@@ -304,7 +314,11 @@ async def test_upload_rejects_invalid_base64(mcp: FastMCP, script: DsmScript) ->
     message = await call_error(
         mcp,
         "drive_upload_file",
-        {"dest_folder_path": "/mydrive", "file_name": "a.txt", "content_base64": "not base64!"},
+        {
+            "dest_folder_path": "/team-folders/labs",
+            "file_name": "a.txt",
+            "content_base64": "not base64!",
+        },
     )
 
     assert "not valid base64" in message
@@ -320,7 +334,7 @@ async def test_upload_rejects_oversized_payload(
         mcp,
         "drive_upload_file",
         {
-            "dest_folder_path": "/mydrive",
+            "dest_folder_path": "/team-folders/labs",
             "file_name": "a.txt",
             "content_base64": base64.b64encode(b"0123456789").decode(),
         },
@@ -337,7 +351,7 @@ async def test_upload_rejects_path_outside_drive(mcp: FastMCP, script: DsmScript
         {"dest_folder_path": "/volume1/etc", "file_name": "a.txt", "content_base64": "YQ=="},
     )
 
-    assert "must start with" in message
+    assert "outside the Drive team folders" in message
     assert script.calls == []
 
 
@@ -345,6 +359,8 @@ async def test_upload_rejects_path_outside_drive(mcp: FastMCP, script: DsmScript
 
 
 async def test_download_returns_base64_content(mcp: FastMCP, script: DsmScript) -> None:
+    # An ID is first resolved to check that it points inside the team folders.
+    script.on(FILES, "get", raw_file("900000000000000003", "a", "/team-folders/labs/a", "1"))
     script.on(
         FILES,
         "download",
@@ -382,7 +398,7 @@ async def test_download_returns_base64_content(mcp: FastMCP, script: DsmScript) 
 async def test_download_falls_back_to_path_name(mcp: FastMCP, script: DsmScript) -> None:
     script.on(FILES, "download", httpx.Response(200, content=b"x"))
 
-    result = await call(mcp, "drive_download_file", {"path": "/mydrive/docs/a.bin"})
+    result = await call(mcp, "drive_download_file", {"path": "/team-folders/labs/docs/a.bin"})
 
     assert result["file_name"] == "a.bin"
     assert result["mime_type"] == "application/octet-stream"
@@ -391,7 +407,9 @@ async def test_download_falls_back_to_path_name(mcp: FastMCP, script: DsmScript)
 async def test_download_reports_json_error_envelope(mcp: FastMCP, script: DsmScript) -> None:
     script.on(FILES, "download", syno_error(1003))
 
-    message = await call_error(mcp, "drive_download_file", {"path": "/mydrive/missing.txt"})
+    message = await call_error(
+        mcp, "drive_download_file", {"path": "/team-folders/labs/missing.txt"}
+    )
 
     assert "file or folder not found" in message
 
@@ -402,7 +420,7 @@ async def test_download_refuses_files_over_the_limit(
     monkeypatch.setattr(drive_module, "MAX_TRANSFER_BYTES", 4)
     script.on(FILES, "download", httpx.Response(200, content=b"0123456789"))
 
-    message = await call_error(mcp, "drive_download_file", {"path": "/mydrive/big.bin"})
+    message = await call_error(mcp, "drive_download_file", {"path": "/team-folders/labs/big.bin"})
 
     assert "limit" in message
 
@@ -437,7 +455,7 @@ async def test_add_unknown_label_lists_available_ones(mcp: FastMCP, script: DsmS
     script.on(LABELS, "list", fixture("drive_labels.json"))
 
     message = await call_error(
-        mcp, "drive_add_label", {"path": "/mydrive/a.txt", "label_name": "missing"}
+        mcp, "drive_add_label", {"path": "/team-folders/labs/a.txt", "label_name": "missing"}
     )
 
     assert "does not exist" in message
@@ -489,6 +507,7 @@ async def test_sharing_link_created_with_password_and_expiry(
 async def test_sharing_link_reuses_existing_link_and_clears_protection(
     mcp: FastMCP, script: DsmScript
 ) -> None:
+    script.on(FILES, "get", raw_file("900000000000000003", "a", "/team-folders/labs/a", "1"))
     script.on(SHARING, "get", fixture("drive_sharing_create.json"))
     script.on(SHARING, "update", ok())
 
@@ -506,7 +525,7 @@ async def test_sharing_link_reuses_existing_link_and_clears_protection(
 async def test_sharing_link_propagates_other_errors(mcp: FastMCP, script: DsmScript) -> None:
     script.on(SHARING, "get", syno_error(105))
 
-    message = await call_error(mcp, "drive_get_sharing_link", {"path": "/mydrive/a.txt"})
+    message = await call_error(mcp, "drive_get_sharing_link", {"path": "/team-folders/labs/a.txt"})
 
     assert "permission denied" in message
     assert (SHARING, "create") not in script.methods()
@@ -555,7 +574,7 @@ async def test_move_runs_the_task_until_finished(mcp: FastMCP, script: DsmScript
 
 
 async def test_move_with_rename(mcp: FastMCP, script: DsmScript) -> None:
-    script.on(FILES, "get", SOURCE, DEST)
+    script.on(FILES, "get", SOURCE, DEST, fixture("drive_rename.json"))
     script.on(FILES, "move", ok({"async_task_id": "task-1"}))
     script.on(TASKS, "get", fixture("drive_task_move_finished.json"))
     script.on(FILES, "update", fixture("drive_rename.json"))
@@ -573,6 +592,8 @@ async def test_move_with_rename(mcp: FastMCP, script: DsmScript) -> None:
     )
 
     assert script.params(FILES, "move")["conflict_action"] == '"version"'
+    # Renamed first, while the file ID is still valid.
+    assert script.methods().index((FILES, "update")) < script.methods().index((FILES, "move"))
     assert script.params(FILES, "update") == {
         "api": FILES,
         "version": "2",
@@ -628,7 +649,11 @@ async def test_move_into_a_file_is_refused(mcp: FastMCP, script: DsmScript) -> N
     message = await call_error(
         mcp,
         "drive_move_file",
-        {"path": "/mydrive/a.txt", "dest_folder_path": "/mydrive/b.txt", "confirm": True},
+        {
+            "path": "/team-folders/labs/a.txt",
+            "dest_folder_path": "/team-folders/labs/b.txt",
+            "confirm": True,
+        },
     )
 
     assert "must be a folder" in message
@@ -647,7 +672,11 @@ async def test_move_reports_task_errors(mcp: FastMCP, script: DsmScript) -> None
     message = await call_error(
         mcp,
         "drive_move_file",
-        {"path": "/mydrive/a.txt", "dest_folder_path": "/mydrive/b", "confirm": True},
+        {
+            "path": "/team-folders/labs/a.txt",
+            "dest_folder_path": "/team-folders/labs/b",
+            "confirm": True,
+        },
     )
 
     assert "move failed" in message
@@ -690,7 +719,7 @@ async def test_delete_reports_unexpected_task_status(mcp: FastMCP, script: DsmSc
     script.on(TASKS, "get", ok({"status": "failed"}))
 
     message = await call_error(
-        mcp, "drive_delete_file", {"path": "/mydrive/a.txt", "confirm": True}
+        mcp, "drive_delete_file", {"path": "/team-folders/labs/a.txt", "confirm": True}
     )
 
     assert "status 'failed'" in message
@@ -700,7 +729,7 @@ async def test_delete_without_task_id_is_an_error(mcp: FastMCP, script: DsmScrip
     script.on(FILES, "delete", ok({}))
 
     message = await call_error(
-        mcp, "drive_delete_file", {"path": "/mydrive/a.txt", "confirm": True}
+        mcp, "drive_delete_file", {"path": "/team-folders/labs/a.txt", "confirm": True}
     )
 
     assert "task id" in message
@@ -715,7 +744,87 @@ async def test_task_timeout_says_the_task_may_still_run(
     script.on(TASKS, "get", IN_PROGRESS)
 
     message = await call_error(
-        mcp, "drive_delete_file", {"path": "/mydrive/a.txt", "confirm": True}
+        mcp, "drive_delete_file", {"path": "/team-folders/labs/a.txt", "confirm": True}
     )
 
     assert "still running" in message
+
+
+OTHER_TEAM_FOLDER = raw_file("900000000000000009", "other", "/team-folders/other", "0", "dir")
+
+
+async def test_move_to_another_team_folder_finds_the_new_id(
+    mcp: FastMCP, script: DsmScript
+) -> None:
+    # Verified on the NAS: moving to another shared folder gives the item a new file
+    # ID, so reading the old one answers 1003 although the move succeeded.
+    moved = raw_file("900000000000000010", "notes.txt", "/team-folders/other/notes.txt", "9")
+    script.on(FILES, "get", SOURCE, OTHER_TEAM_FOLDER, syno_error(1003), moved)
+    script.on(FILES, "move", ok({"async_task_id": "task-1"}))
+    script.on(TASKS, "get", fixture("drive_task_move_finished.json"))
+
+    result = await call(
+        mcp,
+        "drive_move_file",
+        {"path": "mcp-test/notes.txt", "dest_folder_path": "/team-folders/other", "confirm": True},
+    )
+
+    assert script.params(FILES, "get", 3)["path"] == "/team-folders/other/notes.txt"
+    assert result["new_path"] == "/team-folders/other/notes.txt"
+
+
+async def test_move_reports_the_folder_when_the_item_cannot_be_found(
+    mcp: FastMCP, script: DsmScript
+) -> None:
+    script.on(FILES, "get", SOURCE, OTHER_TEAM_FOLDER, syno_error(1003), syno_error(1003))
+    script.on(FILES, "move", ok({"async_task_id": "task-1"}))
+    script.on(TASKS, "get", fixture("drive_task_move_finished.json"))
+
+    result = await call(
+        mcp,
+        "drive_move_file",
+        {"path": "mcp-test/notes.txt", "dest_folder_path": "/team-folders/other", "confirm": True},
+    )
+
+    assert result == {"dry_run": False, "success": True, "new_path": "/team-folders/other"}
+
+
+async def test_move_refuses_an_id_outside_team_folders(mcp: FastMCP, script: DsmScript) -> None:
+    script.on(FILES, "get", raw_file("7", "Momen", "/mydrive/Momen", "0", "dir"))
+
+    message = await call_error(
+        mcp,
+        "drive_move_file",
+        {"path": "7", "dest_folder_path": "/team-folders/labs", "confirm": True},
+    )
+
+    assert "'/mydrive/Momen' is outside the Drive team folders" in message
+    assert (FILES, "move") not in script.methods()
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("drive_delete_file", {"path": "7", "confirm": True}),
+        ("drive_download_file", {"path": "7"}),
+        ("drive_get_sharing_link", {"path": "7"}),
+        ("drive_add_label", {"path": "7", "label_name": "urgent"}),
+    ],
+)
+async def test_ids_outside_team_folders_are_refused_before_acting(
+    mcp: FastMCP, script: DsmScript, tool: str, arguments: dict[str, Any]
+) -> None:
+    script.on(FILES, "get", raw_file("7", "a.txt", "/mydrive/a.txt", "0"))
+
+    message = await call_error(mcp, tool, arguments)
+
+    assert "outside the Drive team folders" in message
+    assert script.methods() == [(FILES, "get")]
+
+
+async def test_relative_paths_start_at_the_default_folder(mcp: FastMCP, script: DsmScript) -> None:
+    script.on(FILES, "create", fixture("drive_create_folder.json"))
+
+    await call(mcp, "drive_create_folder", {"folder_path": "mcp-test", "name": "sub"})
+
+    assert script.params(FILES, "create")["path"] == '"/team-folders/labs/mcp-test/sub"'

@@ -14,7 +14,7 @@ from starlette.responses import JSONResponse, Response
 
 from syno_workspace_mcp import __version__
 from syno_workspace_mcp.auth import BearerTokenVerifier
-from syno_workspace_mcp.clients.drive import DriveClient
+from syno_workspace_mcp.clients.drive import TEAM_FOLDERS_ROOT, DriveClient, team_folder_path
 from syno_workspace_mcp.clients.dsm import DsmClient
 from syno_workspace_mcp.clients.spreadsheet import SpreadsheetClient
 from syno_workspace_mcp.config import Settings
@@ -52,6 +52,27 @@ def create_spreadsheet_client(settings: Settings) -> SpreadsheetClient:
     )
 
 
+def server_instructions(default_folder: str | None) -> str:
+    """Tell the assistant where to work: only team folders, the default one first."""
+    text = (
+        "Tools for Synology Drive and Synology Spreadsheet on a DSM NAS. They only work "
+        f"inside the Drive team folders ('{TEAM_FOLDERS_ROOT}/NAME'); the private "
+        "'/mydrive' space is not available. "
+    )
+    if default_folder:
+        path = team_folder_path(default_folder)
+        return text + (
+            f"Work in the team folder '{path}' unless the user names another team folder: "
+            "it is the default folder of every tool, and relative paths such as "
+            f"'reports/q1.pdf' are resolved against it. List '{TEAM_FOLDERS_ROOT}' to see "
+            "the other team folders."
+        )
+    return text + (
+        f"No default folder is configured: list '{TEAM_FOLDERS_ROOT}' to see the team "
+        "folders, and ask the user which one to use if there are several."
+    )
+
+
 def create_server(settings: Settings) -> FastMCP:
     @lifespan
     async def clients_lifespan(_: FastMCP) -> AsyncIterator[dict[str, Any]]:
@@ -60,7 +81,8 @@ def create_server(settings: Settings) -> FastMCP:
         async with AsyncExitStack() as stack:
             dsm = await stack.enter_async_context(create_dsm_client(settings))
             # spreadsheet_list lists .osheet files through Drive, so Spreadsheet needs it too.
-            context: dict[str, Any] = {DRIVE_CLIENT_KEY: DriveClient(dsm)}
+            drive = DriveClient(dsm, default_folder=settings.syno_default_folder)
+            context: dict[str, Any] = {DRIVE_CLIENT_KEY: drive}
             if "spreadsheet" in settings.syno_modules:
                 context[SPREADSHEET_CLIENT_KEY] = await stack.enter_async_context(
                     create_spreadsheet_client(settings)
@@ -71,16 +93,17 @@ def create_server(settings: Settings) -> FastMCP:
     mcp = FastMCP(
         name=SERVER_NAME,
         version=__version__,
-        instructions="Tools for Synology Drive and Synology Spreadsheet on a DSM NAS.",
+        instructions=server_instructions(settings.syno_default_folder),
         auth=BearerTokenVerifier(settings.mcp_auth_token.get_secret_value()),
         mask_error_details=True,
         lifespan=clients_lifespan,
     )
 
+    default_path = team_folder_path(settings.syno_default_folder)
     if "drive" in settings.syno_modules:
-        register_drive_tools(mcp)
+        register_drive_tools(mcp, default_path)
     if "spreadsheet" in settings.syno_modules:
-        register_spreadsheet_tools(mcp)
+        register_spreadsheet_tools(mcp, default_path)
 
     @mcp.custom_route(HEALTH_PATH, methods=["GET"], include_in_schema=False)
     async def health(_: Request) -> Response:

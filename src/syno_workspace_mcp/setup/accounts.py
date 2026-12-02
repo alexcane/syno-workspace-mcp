@@ -24,6 +24,7 @@ from syno_workspace_mcp.clients.dsm import DsmClient
 from syno_workspace_mcp.errors import DsmApiError, DsmAuthError, SynologyError
 
 DRIVE_APP_ID = "SYNO.SDS.Drive.Application"
+TEAM_FOLDERS_API = "SYNO.SynologyDrive.TeamFolders"
 USER_NOT_FOUND = 3106
 FOLDER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,31}")
 
@@ -66,15 +67,43 @@ def login_message(error: DsmAuthError) -> str:
     return str(error)
 
 
-async def check_account(dsm_url: str, verify_tls: bool, username: str, password: SecretStr) -> None:
-    """Log in with the account the server will use; raise `SetupError` if DSM refuses."""
+async def check_account(
+    dsm_url: str,
+    verify_tls: bool,
+    username: str,
+    password: SecretStr,
+    *,
+    team_folder: str | None = None,
+) -> None:
+    """Log in with the account the server will use; raise `SetupError` if DSM refuses.
+
+    With `team_folder`, also check that the account can open that Drive team folder.
+    """
+    names: list[str] | None = None
     try:
         async with DsmClient(dsm_url, username, password, verify_tls=verify_tls) as client:
             await client.login()
+            if team_folder is not None:
+                names = await _visible_team_folders(client)
     except DsmAuthError as error:
         raise SetupError(f"DSM login failed for {username}: {login_message(error)}") from error
     except SynologyError as error:
         raise SetupError(f"cannot reach DSM at {dsm_url}: {error}") from error
+    if names is not None and team_folder not in names:
+        available = ", ".join(sorted(names)) or "none"
+        raise SetupError(
+            f"{username} cannot open the Drive team folder '{team_folder}' "
+            f"(team folders it can open: {available})"
+        )
+
+
+async def _visible_team_folders(client: DsmClient) -> list[str]:
+    """Team folders the logged-in account can open (non-admin accounts included)."""
+    data = await client.call(TEAM_FOLDERS_API, "list", 1)
+    items = data.get("items")
+    if not isinstance(items, list):
+        return []
+    return [str(item["name"]) for item in items if isinstance(item, dict) and "name" in item]
 
 
 def _json(value: Any) -> str:

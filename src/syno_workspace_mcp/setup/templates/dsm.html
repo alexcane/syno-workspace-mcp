@@ -41,6 +41,8 @@
 
   <fieldset>
     <legend>Folder your AI assistant will work in</legend>
+    <p class="hint">The server only works in Drive team folders, never in the account's private
+    My Drive. The first folder below becomes its default folder.</p>
     <div class="choices">
       <div class="choice-group">
         <label class="choice"><input type="radio" name="folder_mode" value="new" checked>
@@ -92,6 +94,12 @@
   <div class="field">
     <label for="password">Account password</label>
     <input type="password" id="password" name="password" autocomplete="off" required>
+  </div>
+  <div class="field">
+    <label for="team_folder">Team folder your AI assistant will work in</label>
+    <input type="text" id="team_folder" name="team_folder" value="workspace" maxlength="32" required>
+    <p class="hint">Its default folder. The server only works in Drive team folders, never in the
+    account's private My Drive.</p>
   </div>
   <div class="actions"><button type="submit" class="secondary">Test and continue</button></div>
 </form>

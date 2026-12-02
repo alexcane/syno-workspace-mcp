@@ -104,7 +104,8 @@ class SetupState:
     username: str | None = None
     password: SecretStr | None = None
     preparation: PreparationReport | None = None
-    # Team folders prepared by option A, for the "Try it" prompt; unknown with option B.
+    # Team folders prepared by option A, or the one named with option B; the first
+    # becomes the default folder of the tools.
     team_folders: list[str] = field(default_factory=list)
     error: str | None = None
     finished: bool = False
@@ -344,14 +345,15 @@ def create_setup_app(
             password = SecretStr(form.get("password", ""))
             if not password.get_secret_value():
                 raise SetupError("enter the account password")
+            team_folder = parse_folder_name(form.get("team_folder", ""))
             register_secret(password.get_secret_value())
-            await check_account(dsm_url, verify_tls, username, password)
+            await check_account(dsm_url, verify_tls, username, password, team_folder=team_folder)
         except SetupError as error:
             ctx.state.error = str(error)
             return back_to_setup()
         ctx.state.password = password
         ctx.state.preparation = None
-        ctx.state.team_folders = []
+        ctx.state.team_folders = [team_folder]
         return back_to_setup()
 
     async def dsm_prepare(request: Request) -> Response:
@@ -440,6 +442,7 @@ def create_setup_app(
                 "syno_dsm_url": state.dsm_url,
                 "syno_verify_tls": state.verify_tls,
                 "syno_username": state.username,
+                "syno_default_folder": state.team_folders[0] if state.team_folders else None,
                 "syno_password": state.password.get_secret_value(),
                 "mcp_auth_token": token,
             },

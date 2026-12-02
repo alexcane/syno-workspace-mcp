@@ -29,6 +29,7 @@ def env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, str]:
         "SYNO_PASSWORD": TEST_PASSWORD,
         "MCP_AUTH_TOKEN": TEST_TOKEN,
         "MCP_ALLOWED_HOSTS": PUBLIC_HOST,
+        "SYNO_DEFAULT_FOLDER": "labs",
         "DATA_DIR": str(tmp_path),
     }
     for key, value in values.items():

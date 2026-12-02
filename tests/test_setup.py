@@ -320,20 +320,24 @@ def test_existing_account_then_save(
 ) -> None:
     csrf = to_dsm_step(page)
     assert "Option A" in page.get("/setup").text
+    fake_dsm.entry.mock(return_value=TEAM_FOLDERS)
 
     response = page.post(
-        "/setup/dsm/check", data={**DSM_FIELDS, "csrf": csrf, "password": TEST_PASSWORD}
+        "/setup/dsm/check",
+        data={**DSM_FIELDS, "csrf": csrf, "password": TEST_PASSWORD, "team_folder": "workspace"},
     )
     assert "DSM accepted the account" in response.text
     assert fake_dsm.logins[0]["account"] == "mcp_service"
+    # The folder is checked with the account itself: it only sees its own team folders.
+    assert fake_dsm.entry_params()["api"] == "SYNO.SynologyDrive.TeamFolders"
 
     done = page.post("/setup/finish", data={"csrf": csrf})
 
     token = re.search(r"<pre>([A-Za-z0-9_-]{40,})</pre>", done.text)
     assert token
-    # Option B does not know the team folders: the assistant is asked to list them.
-    assert "List my Drive team folders." in done.text
+    assert "List the files in my Drive team folder workspace." in done.text
     saved = persisted.load(tmp_path)
+    assert saved["syno_default_folder"] == "workspace"
     assert saved["mcp_auth_token"] == token[1]
     assert saved["syno_password"] == TEST_PASSWORD
     assert saved["mcp_allowed_hosts"] == ["drive.example.test"]
@@ -346,9 +350,31 @@ def test_wrong_account_password_is_explained(page: TestClient, fake_dsm: FakeDsm
     fake_dsm.login_responses = [{"success": False, "error": {"code": 400}}]
     csrf = to_dsm_step(page)
 
-    response = page.post("/setup/dsm/check", data={**DSM_FIELDS, "csrf": csrf, "password": "x"})
+    response = page.post(
+        "/setup/dsm/check",
+        data={**DSM_FIELDS, "csrf": csrf, "password": "x", "team_folder": "workspace"},
+    )
 
     assert "wrong account name or password" in response.text
+
+
+def test_existing_account_must_see_its_team_folder(page: TestClient, fake_dsm: FakeDsm) -> None:
+    csrf = to_dsm_step(page)
+    fake_dsm.entry.mock(return_value=TEAM_FOLDERS)
+
+    response = page.post(
+        "/setup/dsm/check",
+        data={**DSM_FIELDS, "csrf": csrf, "password": TEST_PASSWORD, "team_folder": "labs"},
+    )
+
+    assert "cannot open the Drive team folder &#39;labs&#39;" in response.text
+    assert "it can open: workspace" in response.text
+    assert "DSM accepted the account" not in response.text
+
+
+TEAM_FOLDERS = httpx.Response(
+    200, json={"success": True, "data": {"items": [{"file_id": "1", "name": "workspace"}]}}
+)
 
 
 def prepare_form(csrf: str, **overrides: str) -> dict[str, str]:
@@ -401,6 +427,7 @@ def test_prepare_folder_and_account(page: TestClient, fake_dsm: FakeDsm, tmp_pat
     done = page.post("/setup/finish", data={"csrf": csrf})
     assert "List the files in my Drive team folder workspace." in done.text
     saved = persisted.load(tmp_path)
+    assert saved["syno_default_folder"] == "workspace"
     assert saved["syno_username"] == "mcp_service"
     assert saved["syno_password"] == TEST_PASSWORD
     assert ADMIN_PASSWORD not in json.dumps(saved)

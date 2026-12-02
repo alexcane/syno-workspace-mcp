@@ -105,8 +105,12 @@ remote servers cannot use the static token.
 | --- | --- |
 | `drive_list_files`, `drive_get_file_info`, `drive_search_files`, `drive_download_file`, `drive_upload_file`, `drive_create_folder`, `drive_move_file`, `drive_delete_file`, `drive_get_sharing_link`, `drive_list_labels`, `drive_add_label` | `spreadsheet_list`, `spreadsheet_get_info`, `spreadsheet_read_sheet`, `spreadsheet_get_styles`, `spreadsheet_export`, `spreadsheet_register`, `spreadsheet_create`, `spreadsheet_add_sheet`, `spreadsheet_rename_sheet`, `spreadsheet_write_cells`, `spreadsheet_append_rows`, `spreadsheet_write_styles`, `spreadsheet_batch_update`, `spreadsheet_delete_sheet`, `spreadsheet_delete_file` |
 
-The server only sees what its DSM account can open: team folders are under
-`/team-folders/<name>`, and `drive_list_files` on `/team-folders` lists them.
+The tools only work inside Drive **team folders** (`/team-folders/<name>`), and
+only in those its DSM account can open; `drive_list_files` on `/team-folders` lists
+them. The account's private space (`/mydrive`) is refused, and so is a file ID that
+points there. Folder parameters default to the team folder chosen during setup
+(`SYNO_DEFAULT_FOLDER`), and a relative path such as `reports/q1.pdf` is resolved
+against it.
 
 ### Spreadsheet notes
 
@@ -120,8 +124,9 @@ by the same compose file, which logs in to DSM itself.
   (`spreadsheet_create` registers the files it creates).
 - `spreadsheet_read_sheet` returns formula results; `include_formulas: true`
   returns the formulas as typed. Dates are serial day numbers.
-- `spreadsheet_create` cannot pick a folder: the Spreadsheet API decides where
-  the file goes; move it with `drive_move_file`.
+- `spreadsheet_create` creates the file in `folder_path` (the default team folder
+  if omitted). The Spreadsheet API always creates it in the account's `/mydrive`:
+  the server moves it right away.
 
 ## Privacy
 
@@ -169,7 +174,8 @@ curl -fsS http://127.0.0.1:3100/health
 ```
 
 The DSM account needs Synology Drive and read/write access to its team folders,
-without two-factor authentication. Then add a DSM reverse proxy rule
+without two-factor authentication. Set `SYNO_DEFAULT_FOLDER` to the team folder
+the assistant should work in. Then add a DSM reverse proxy rule
 (*Control Panel → Login Portal → Advanced → Reverse Proxy*): source HTTPS
 `<host>:<port>`, destination `http://localhost:3100`, HTTP 1.1,
 connection/send/read timeouts 3600 s. Add `<host>` to `MCP_ALLOWED_HOSTS`.

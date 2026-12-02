@@ -7,6 +7,7 @@ from fastmcp import Client, FastMCP
 from starlette.testclient import TestClient
 
 from syno_workspace_mcp.auth import BearerTokenVerifier
+from syno_workspace_mcp.server import server_instructions
 
 from .conftest import PUBLIC_HOST, TEST_TOKEN
 
@@ -98,3 +99,27 @@ async def test_verifier_accepts_only_exact_token() -> None:
 def test_verifier_rejects_empty_expected_token() -> None:
     with pytest.raises(ValueError, match="must not be empty"):
         BearerTokenVerifier("")
+
+
+def test_instructions_point_to_the_default_folder() -> None:
+    text = server_instructions("workspace")
+
+    assert "'/team-folders/workspace'" in text
+    assert "'/mydrive' space is not available" in text
+    assert "relative paths" in text
+
+
+def test_instructions_without_default_folder_ask_to_list_them() -> None:
+    text = server_instructions(None)
+
+    assert "No default folder is configured" in text
+    assert "list '/team-folders'" in text
+
+
+async def test_server_sends_its_instructions(mcp: FastMCP) -> None:
+    async with Client(mcp) as client:
+        await client.list_tools()
+        instructions = mcp.instructions
+
+    assert instructions is not None
+    assert "'/team-folders/labs'" in instructions

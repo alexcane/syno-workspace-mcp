@@ -118,7 +118,7 @@ async def test_list_with_filters(mcp: FastMCP, fake_dsm: FakeDsm) -> None:
         mcp,
         "drive_list_files",
         {
-            "folder_path": "/mydrive",
+            "folder_path": "/team-folders/labs",
             "limit": 5,
             "offset": 10,
             "sort_by": "modified",
@@ -257,11 +257,13 @@ async def test_list_team_folders_has_no_files(mcp: FastMCP, fake_dsm: FakeDsm) -
 @pytest.mark.parametrize(
     ("path", "message"),
     [
-        ("/mydrive/../etc", "'..'"),
+        ("/team-folders/labs/../../etc", "'..'"),
         ("/team-folders/labs\\..\\x", "'..'"),
-        ("/volume1/homes", "must start with one of"),
-        ("/mydrivex", "must start with one of"),
-        ("mydrive/labs", "must be absolute"),
+        ("../x", "'..'"),
+        ("/volume1/homes", "outside the Drive team folders"),
+        ("/mydrive", "outside the Drive team folders"),
+        ("/mydrive/labs", "outside the Drive team folders"),
+        ("/team-foldersx", "outside the Drive team folders"),
         ("   ", "must not be empty"),
     ],
 )
@@ -291,7 +293,7 @@ async def test_dsm_errors_reach_the_client_unmasked(mcp: FastMCP, fake_dsm: Fake
 
     async with Client(mcp) as client:
         with pytest.raises(ToolError, match=r"file or folder not found \(DSM code 408\)"):
-            await client.call_tool("drive_list_files", {"folder_path": "/mydrive/missing"})
+            await client.call_tool("drive_list_files", {"folder_path": "missing"})
 
 
 async def test_unexpected_shape_is_reported(mcp: FastMCP, fake_dsm: FakeDsm) -> None:
@@ -338,13 +340,14 @@ async def test_get_file_info_by_id(mcp: FastMCP, fake_dsm: FakeDsm) -> None:
 
 
 async def test_get_file_info_defaults_for_sparse_entries(mcp: FastMCP, fake_dsm: FakeDsm) -> None:
-    sparse = {"file_id": "1", "name": "notes", "path": "/notes", "type": "dir"}
+    sparse = {"file_id": "1", "name": "notes", "path": "/team-folders/labs/notes", "type": "dir"}
     fake_dsm.entry.mock(return_value=httpx.Response(200, json={"success": True, "data": sparse}))
 
-    result = await call(mcp, "drive_get_file_info", {"path": "/mydrive/notes"})
+    result = await call(mcp, "drive_get_file_info", {"path": "notes"})
 
-    assert result["path"] == "/notes"
-    assert result["real_path"] == "/notes"
+    assert fake_dsm.entry_params()["path"] == "/team-folders/labs/notes"
+    assert result["path"] == "/team-folders/labs/notes"
+    assert result["real_path"] == "/team-folders/labs/notes"
     assert result["owner"] == ""
     assert result["modified"] == ""
     assert result["labels"] == []
@@ -380,13 +383,13 @@ async def test_search(mcp: FastMCP, fake_dsm: FakeDsm) -> None:
     assert [f["name"] for f in result["files"]] == ["fichier_labs.osheet", "archives"]
 
 
-async def test_search_defaults_to_mydrive(mcp: FastMCP, fake_dsm: FakeDsm) -> None:
+async def test_search_defaults_to_the_default_folder(mcp: FastMCP, fake_dsm: FakeDsm) -> None:
     fake_dsm.entry.mock(return_value=httpx.Response(200, json=load_fixture("drive_list_labs.json")))
 
     await call(mcp, "drive_search_files", {"query": "x"})
 
     params = fake_dsm.entry_params()
-    assert params["custom_location"] == '"/mydrive"'
+    assert params["custom_location"] == '"/team-folders/labs"'
     assert params["limit"] == "50"
     assert "file_type" not in params
     assert "custom_file_type" not in params
@@ -435,10 +438,11 @@ async def test_search_rejects_empty_query(mcp: FastMCP, fake_dsm: FakeDsm, query
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
-        ("/mydrive", "/mydrive"),
-        ("/mydrive/", "/mydrive"),
-        ("//mydrive//a/./b/", "/mydrive/a/b"),
+        ("/team-folders", "/team-folders"),
+        ("/team-folders/labs/", "/team-folders/labs"),
+        ("//team-folders//labs/./b/", "/team-folders/labs/b"),
         (" /team-folders/labs ", "/team-folders/labs"),
+        ("labs/a", "/team-folders/labs/a"),
         ("/team-folders/labs/..x", "/team-folders/labs/..x"),
     ],
 )
@@ -449,6 +453,47 @@ def test_normalize_drive_path(raw: str, expected: str) -> None:
 def test_normalize_path_or_id() -> None:
     assert normalize_path_or_id("123") == "id:123"
     assert normalize_path_or_id("id:123") == "id:123"
-    assert normalize_path_or_id("/mydrive/a/") == "/mydrive/a"
-    with pytest.raises(InvalidInputError):
-        normalize_path_or_id("12a")
+    assert normalize_path_or_id("/team-folders/a/") == "/team-folders/a"
+    # Anything that is not a pure ID is a path, relative to the base folder.
+    assert normalize_path_or_id("12a", "/team-folders/labs") == "/team-folders/labs/12a"
+    with pytest.raises(InvalidInputError, match="outside the Drive team folders"):
+        normalize_path_or_id("/mydrive/a")
+
+
+def test_relative_paths_start_at_the_base_folder() -> None:
+    base = "/team-folders/labs"
+    assert normalize_drive_path(".", base) == base
+    assert normalize_drive_path("a/./b/", base) == f"{base}/a/b"
+    with pytest.raises(InvalidInputError, match=r"'\.\.'"):
+        normalize_drive_path("../other", base)
+
+
+async def test_default_folder_is_the_default_of_listing(mcp: FastMCP, fake_dsm: FakeDsm) -> None:
+    fake_dsm.entry.mock(return_value=listed())
+
+    await call(mcp, "drive_list_files", {})
+
+    assert fake_dsm.entry_params()["path"] == "/team-folders/labs"
+
+
+async def test_get_file_info_by_id_outside_team_folders_is_refused(
+    mcp: FastMCP, fake_dsm: FakeDsm
+) -> None:
+    private = {"file_id": "7", "name": "x", "display_path": "/mydrive/x", "type": "file"}
+    fake_dsm.entry.mock(return_value=httpx.Response(200, json={"success": True, "data": private}))
+
+    async with Client(mcp) as client:
+        with pytest.raises(ToolError, match="'/mydrive/x' is outside the Drive team folders"):
+            await client.call_tool("drive_get_file_info", {"path": "7"})
+
+
+async def test_tool_schemas_advertise_team_folders_only(mcp: FastMCP) -> None:
+    async with Client(mcp) as client:
+        tools = {tool.name: tool for tool in await client.list_tools()}
+
+    schema = tools["drive_list_files"].inputSchema["properties"]["folder_path"]
+    assert schema["default"] == "/team-folders/labs"
+    for tool in tools.values():
+        text = str(tool.inputSchema).replace("'/mydrive' is\nnot available", "")
+        text = text.replace("'/mydrive' is not available", "")
+        assert "/mydrive" not in text, tool.name

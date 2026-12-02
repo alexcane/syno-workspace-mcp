@@ -31,6 +31,9 @@ services:
       MCP_PORT: "3100"
       DATA_DIR: "/data"
       LOG_LEVEL: "INFO"
+      # Team folder the tools work in by default. /setup saves it; uncomment to
+      # set it for an installation set up before 1.3.0.
+      # SYNO_DEFAULT_FOLDER: "workspace"
       # Uncomment to run the /setup page again (new token, other DSM account...),
       # then comment it out once setup is done.
       # SETUP_MODE: "true"

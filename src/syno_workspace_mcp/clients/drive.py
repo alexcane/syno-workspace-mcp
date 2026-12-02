@@ -2,6 +2,10 @@
 
 The write operations follow the requests the Drive web UI (package 4.0.3) sends:
 parameter values are JSON-encoded, move and delete run as background tasks.
+
+Every operation is confined to the team folders (`/team-folders/...`): the private
+`/mydrive` is refused, and a file ID is checked against the path Drive reports for it.
+Relative paths are resolved against the configured default team folder.
 """
 
 from __future__ import annotations
@@ -39,7 +43,9 @@ SHARING_LINK_NOT_CREATED = 1036
 MAX_TRANSFER_BYTES = 50 * 1024 * 1024
 
 TEAM_FOLDERS_ROOT = "/team-folders"
-DRIVE_ROOTS = ("/mydrive", TEAM_FOLDERS_ROOT)
+# Private space of the service account: only used internally to find a spreadsheet
+# the Spreadsheet API has just created there (it cannot choose the folder).
+MY_DRIVE_ROOT = "/mydrive"
 _FILE_ID = re.compile(r"(?:id:)?(\d+)")
 
 SortBy = Literal["name", "size", "user", "modified", "created"]
@@ -60,29 +66,51 @@ _monotonic = time.monotonic
 # Path guard -----------------------------------------------------------------
 
 
-def normalize_drive_path(path: str) -> str:
-    """Reject traversal and paths outside the Drive roots; return a clean path."""
+def team_folder_path(name: str | None) -> str:
+    """Absolute path of a team folder, or the team folders root when `name` is unset."""
+    return f"{TEAM_FOLDERS_ROOT}/{name}" if name else TEAM_FOLDERS_ROOT
+
+
+def in_team_folders(path: str) -> bool:
+    return path == TEAM_FOLDERS_ROOT or path.startswith(TEAM_FOLDERS_ROOT + "/")
+
+
+def _outside_message(path: str) -> str:
+    return (
+        f"'{path}' is outside the Drive team folders: this server only works in "
+        f"'{TEAM_FOLDERS_ROOT}/NAME' (list '{TEAM_FOLDERS_ROOT}' to see them)"
+    )
+
+
+def normalize_drive_path(path: str, base: str = TEAM_FOLDERS_ROOT) -> str:
+    """Clean path inside the team folders; a relative path is resolved against `base`.
+
+    Rejects traversal and anything outside `/team-folders`, `/mydrive` included.
+    """
     raw = path.strip()
     if not raw:
         raise InvalidInputError("path must not be empty")
+    if not raw.startswith("/"):
+        raw = f"{base}/{raw}"
     segments = re.split(r"[\\/]+", raw)
     if ".." in segments:
         raise InvalidInputError("path must not contain '..' segments")
-    if not raw.startswith("/"):
-        raise InvalidInputError(f"path must be absolute and start with one of {DRIVE_ROOTS}")
     cleaned = "/" + "/".join(seg for seg in segments if seg not in ("", "."))
-    if not any(cleaned == root or cleaned.startswith(root + "/") for root in DRIVE_ROOTS):
-        raise InvalidInputError(f"path must start with one of {DRIVE_ROOTS}")
+    if not in_team_folders(cleaned):
+        raise InvalidInputError(_outside_message(cleaned))
     return cleaned
 
 
-def normalize_path_or_id(value: str) -> str:
-    """Accept a Drive path or a file ID (`123` or `id:123`); IDs become `id:123`."""
+def normalize_path_or_id(value: str, base: str = TEAM_FOLDERS_ROOT) -> str:
+    """Accept a Drive path or a file ID (`123` or `id:123`); IDs become `id:123`.
+
+    An ID is not checked here: see `DriveClient._get_checked`.
+    """
     stripped = value.strip()
     match = _FILE_ID.fullmatch(stripped)
     if match:
         return f"id:{match[1]}"
-    return normalize_drive_path(stripped)
+    return normalize_drive_path(stripped, base)
 
 
 def validate_name(name: str) -> str:
@@ -369,15 +397,28 @@ def _parse[T: BaseModel](model: type[T], data: dict[str, Any], what: str) -> T:
 
 class DriveClient:
     def __init__(
-        self, dsm: DsmClient, *, poll_interval: float = 0.5, task_timeout: float = 120.0
+        self,
+        dsm: DsmClient,
+        *,
+        default_folder: str | None = None,
+        poll_interval: float = 0.5,
+        task_timeout: float = 120.0,
     ) -> None:
         self._dsm = dsm
         self._poll_interval = poll_interval
         self._task_timeout = task_timeout
+        self.default_folder_path = team_folder_path(default_folder)
+
+    def resolve_path(self, path: str) -> str:
+        """Clean team-folder path; relative paths start at the default folder."""
+        return normalize_drive_path(path, self.default_folder_path)
+
+    def _ref(self, value: str) -> str:
+        return normalize_path_or_id(value, self.default_folder_path)
 
     async def list_files(
         self,
-        folder_path: str = "/mydrive",
+        folder_path: str = "",
         *,
         limit: int = 100,
         offset: int = 0,
@@ -392,7 +433,7 @@ class DriveClient:
         return DriveFileList(total=raw.total, offset=offset, files=[_to_file(f) for f in raw.items])
 
     async def get_file_info(self, path: str) -> DriveFileInfo:
-        return _to_file_info(await self._get_raw(normalize_path_or_id(path)))
+        return _to_file_info(await self._get_checked(self._ref(path)))
 
     async def list_with_links(
         self,
@@ -409,14 +450,14 @@ class DriveClient:
 
     async def get_with_link(self, path: str) -> tuple[DriveFile, str | None]:
         """A file and its `permanent_link` (the Spreadsheet ID for an .osheet)."""
-        raw = await self._get_raw(normalize_path_or_id(path))
+        raw = await self._get_checked(self._ref(path))
         return _to_file(raw), raw.permanent_link or None
 
     async def search(
         self,
         query: str,
         *,
-        folder_path: str = "/mydrive",
+        folder_path: str = "",
         limit: int = 50,
         extension: str | None = None,
     ) -> DriveFileList:
@@ -427,7 +468,7 @@ class DriveClient:
         params: Params = {
             "keyword": _j(query),
             "location": _j("custom"),
-            "custom_location": _j(normalize_drive_path(folder_path)),
+            "custom_location": _j(self.resolve_path(folder_path or self.default_folder_path)),
             "limit": limit,
             "offset": 0,
         }
@@ -447,7 +488,7 @@ class DriveClient:
     async def create_folder(
         self, folder_path: str, name: str, *, force_parent: bool = False
     ) -> DriveFolderResult:
-        parent = normalize_drive_path(folder_path)
+        parent = self.resolve_path(folder_path)
         folder_name = validate_name(name)
         if force_parent:
             await self._ensure_folder(parent)
@@ -465,7 +506,7 @@ class DriveClient:
         mime_type: str = "application/octet-stream",
         conflict_action: ConflictAction = "version",
     ) -> DriveUploadResult:
-        dest = normalize_drive_path(dest_folder_path)
+        dest = self.resolve_path(dest_folder_path)
         name = validate_name(file_name)
         # Multipart fields are sent as plain strings, like the web UI does.
         fields = {"path": f"{dest}/{name}", "type": "file", "conflict_action": conflict_action}
@@ -486,7 +527,7 @@ class DriveClient:
         )
 
     async def download(self, path: str) -> DriveDownload:
-        ref = normalize_path_or_id(path)
+        ref = await self._checked_ref(path)
         params: Params = {
             "files": _j([ref]),
             "force_download": "true",
@@ -511,7 +552,7 @@ class DriveClient:
         ]
 
     async def add_label(self, path: str, label_name: str) -> DriveLabelResult:
-        ref = normalize_path_or_id(path)
+        ref = await self._checked_ref(path)
         wanted = label_name.strip()
         if not wanted:
             raise InvalidInputError("label_name must not be empty")
@@ -538,7 +579,7 @@ class DriveClient:
         password: str | None = None,
         expire_days: int | None = None,
     ) -> DriveSharingLinkResult:
-        ref = normalize_path_or_id(path)
+        ref = await self._checked_ref(path)
         if password:
             register_secret(password)
         try:
@@ -573,8 +614,8 @@ class DriveClient:
         new_name: str | None = None,
         conflict_action: ConflictAction = "autorename",
     ) -> DriveMoveResult:
-        source = await self._get_raw(normalize_path_or_id(path))
-        dest = await self._get_raw(normalize_path_or_id(dest_folder_path))
+        source = await self._get_checked(self._ref(path))
+        dest = await self._get_checked(self._ref(dest_folder_path))
         if dest.type != "dir":
             raise InvalidInputError("dest_folder_path must be a folder")
         name = validate_name(new_name) if new_name is not None else None
@@ -583,13 +624,9 @@ class DriveClient:
             raise InvalidInputError("nothing to do: the item is already in this folder")
 
         file_ref = f"id:{source.file_id}"
-        if not same_folder:
-            params: Params = {
-                "to_parent_folder": _j(f"id:{dest.file_id}"),
-                "files": _j([file_ref]),
-                "conflict_action": _j(conflict_action),
-            }
-            await self._run_task("move", params)
+        current = source
+        # Rename first, while the ID is still valid: a move to another team folder
+        # (another shared folder) gives the item a new file ID (verified on the NAS).
         if name is not None and name != source.name:
             data = await self._dsm.call(
                 FILES_API,
@@ -598,15 +635,82 @@ class DriveClient:
                 {"path": _j(file_ref), "name": _j(name)},
                 http_method="POST",
             )
-            moved = _parse(_RawFile, data, "update")
-        else:
-            moved = await self._get_raw(file_ref)
-        return DriveMoveResult(
-            dry_run=False, success=True, new_path=moved.display_path or moved.path
-        )
+            current = _parse(_RawFile, data, "update")
+        if same_folder:
+            return DriveMoveResult(
+                dry_run=False, success=True, new_path=current.display_path or current.path
+            )
+        params: Params = {
+            "to_parent_folder": _j(f"id:{dest.file_id}"),
+            "files": _j([file_ref]),
+            "conflict_action": _j(conflict_action),
+        }
+        await self._run_task("move", params)
+        dest_path = dest.display_path or dest.path
+        moved = await self._find_moved(file_ref, f"{dest_path}/{current.name}")
+        # Not found under its old ID nor under its name: Drive renamed it on a conflict.
+        new_path = (moved.display_path or moved.path) if moved else dest_path
+        return DriveMoveResult(dry_run=False, success=True, new_path=new_path)
+
+    async def _find_moved(self, file_ref: str, expected_path: str) -> _RawFile | None:
+        """The moved item: by its old ID, else by its expected path in the destination."""
+        for ref in (file_ref, expected_path):
+            try:
+                return await self._get_raw(ref)
+            except DsmApiError as error:
+                if error.code != FILE_NOT_FOUND:
+                    raise
+        return None
+
+    async def get_folder(self, folder_path: str) -> DriveFile:
+        """A folder inside the team folders; refuses a file."""
+        raw = await self._get_checked(self.resolve_path(folder_path))
+        if raw.type != "dir":
+            raise InvalidInputError(f"'{raw.display_path or raw.path}' is not a folder")
+        return _to_file(raw)
+
+    async def move_new_spreadsheet(self, spreadsheet_id: str, folder: DriveFile) -> str:
+        """Move a spreadsheet just created by the Spreadsheet API into `folder`.
+
+        The API always creates it at the root of the account's `/mydrive` (verified on
+        the NAS): find it there by its `permanent_link`, then move it. Returns its new path.
+        """
+        found = await self._find_spreadsheet(MY_DRIVE_ROOT, spreadsheet_id)
+        if found is None:
+            raise DsmNetworkError(
+                f"spreadsheet {spreadsheet_id} was created but not found in Drive to move it "
+                f"to '{folder.path}'",
+                api=FILES_API,
+            )
+        params: Params = {
+            "to_parent_folder": _j(f"id:{folder.id}"),
+            "files": _j([f"id:{found.file_id}"]),
+            "conflict_action": _j("autorename"),
+        }
+        await self._run_task("move", params)
+        # The move gives the file a new Drive ID but keeps its Spreadsheet ID.
+        moved = await self._find_spreadsheet(folder.path, spreadsheet_id)
+        if moved is None:
+            raise DsmNetworkError(
+                f"spreadsheet {spreadsheet_id} was moved but not found in '{folder.path}'",
+                api=FILES_API,
+            )
+        return moved.display_path or moved.path
+
+    async def _find_spreadsheet(self, folder: str, spreadsheet_id: str) -> _RawFile | None:
+        """The .osheet of `folder` whose `permanent_link` is `spreadsheet_id`."""
+        offset = 0
+        while True:
+            page = await self._list_folder(
+                folder, 1000, offset, "modified", "DESC", "file", "*.osheet"
+            )
+            found = next((f for f in page.items if f.permanent_link == spreadsheet_id), None)
+            offset += len(page.items)
+            if found is not None or not page.items or offset >= page.total:
+                return found
 
     async def delete(self, path: str, *, permanent: bool = False) -> DriveDeleteResult:
-        ref = normalize_path_or_id(path)
+        ref = await self._checked_ref(path)
         await self._run_task("delete", {"files": _j([ref]), "permanent": _j(permanent)})
         return DriveDeleteResult(success=True)
 
@@ -622,9 +726,24 @@ class DriveClient:
         file_type: FileType,
         pattern: str | None,
     ) -> _RawFileList:
-        path = normalize_drive_path(folder_path)
+        path = self.resolve_path(folder_path or self.default_folder_path)
         if path == TEAM_FOLDERS_ROOT:
             return await self._list_team_folders(limit, offset, sort_direction, file_type, pattern)
+        return await self._list_folder(
+            path, limit, offset, sort_by, sort_direction, file_type, pattern
+        )
+
+    async def _list_folder(
+        self,
+        path: str,
+        limit: int,
+        offset: int,
+        sort_by: SortBy,
+        sort_direction: SortDirection,
+        file_type: FileType,
+        pattern: str | None,
+    ) -> _RawFileList:
+        """`Files.list` on an already validated path."""
         params: Params = {
             "path": path,
             "offset": offset,
@@ -682,6 +801,25 @@ class DriveClient:
         data = await self._dsm.call(FILES_API, "get", FILES_VERSION, {"path": ref})
         return _parse(_RawFile, data, "get")
 
+    async def _get_checked(self, ref: str) -> _RawFile:
+        """`Files.get`, refusing an item Drive reports outside the team folders.
+
+        Paths are validated before the call; this catches file IDs, which can point
+        anywhere the account can read (its `/mydrive` included).
+        """
+        raw = await self._get_raw(ref)
+        path = raw.display_path or raw.path
+        if not in_team_folders(path):
+            raise InvalidInputError(_outside_message(path))
+        return raw
+
+    async def _checked_ref(self, value: str) -> str:
+        """A validated reference; an ID costs one `Files.get` to check where it points."""
+        ref = self._ref(value)
+        if ref.startswith("id:"):
+            await self._get_checked(ref)
+        return ref
+
     async def _create_folder(self, path: str) -> _RawFile:
         params: Params = {
             "path": _j(path),
@@ -694,9 +832,8 @@ class DriveClient:
     async def _ensure_folder(self, path: str) -> None:
         """Create each missing folder of `path` below its Drive root."""
         segments = path.strip("/").split("/")
-        # `/mydrive` and `/team-folders/NAME` are roots that cannot be created.
-        depth = 1 if segments[0] == "mydrive" else 2
-        for end in range(depth + 1, len(segments) + 1):
+        # `/team-folders/NAME` is a root that cannot be created.
+        for end in range(3, len(segments) + 1):
             current = "/" + "/".join(segments[:end])
             try:
                 await self._get_raw(current)

@@ -159,7 +159,9 @@ port), then follow the four steps.
      password from step 1.
    - **Folder your AI assistant will work in**: a new team folder (`workspace`
      by default),
-     or the names of existing Drive team folders, for example `labs`.
+     or the names of existing Drive team folders, for example `labs`. The
+     server only works in Drive team folders, never in the account's private
+     *My Drive*; the first folder becomes its default folder.
    - **Administrator account**, its password, and its two-factor code if it
      uses one.
 
@@ -169,7 +171,9 @@ port), then follow the four steps.
    credentials are used once and not stored. If a step fails, the page lists
    what was done: fix the problem and submit again.
 
-   *Option B* skips all this for an account you already set up yourself.
+   *Option B* skips all this for an account you already set up yourself: give
+   the team folder your AI assistant will work in, which the account must be
+   able to open.
 
    <img src="images/setup-dsm.png" alt="Setup page, step 3: Option A form and Option B" width="480">
 4. **Summary**: click **Save**. The page shows the **access token** once, with

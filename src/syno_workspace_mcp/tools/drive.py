@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from syno_workspace_mcp.clients.drive import (
     MAX_TRANSFER_BYTES,
+    TEAM_FOLDERS_ROOT,
     ConflictAction,
     DriveClient,
     DriveDeleteResult,
@@ -45,7 +46,13 @@ SHARE = ToolAnnotations(
     read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=True
 )
 
-PathOrId = Annotated[str, Field(description="File or folder path in Drive, or a numeric file ID")]
+PathOrId = Annotated[
+    str,
+    Field(
+        description="File or folder in a team folder: '/team-folders/NAME/...', a path "
+        "relative to the default folder, or a numeric file ID"
+    ),
+]
 
 
 class DriveDownloadResult(BaseModel):
@@ -72,8 +79,16 @@ def decode_base64(content: str) -> bytes:
 DrivePath = Annotated[
     str,
     Field(
-        description="Absolute path in Drive. Use '/mydrive' for the private folder, "
-        "'/team-folders/NAME' for team folders."
+        description="Folder in a team folder: '/team-folders/NAME/...' or a path relative "
+        "to the default folder. '/team-folders' lists the team folders; '/mydrive' is "
+        "not available."
+    ),
+]
+FolderPath = Annotated[
+    str,
+    Field(
+        description="Folder in a team folder: '/team-folders/NAME/...' or a path relative "
+        "to the default folder"
     ),
 ]
 
@@ -85,11 +100,13 @@ def _client(ctx: Context) -> DriveClient:
     return client
 
 
-def register_drive_tools(mcp: FastMCP) -> None:
+def register_drive_tools(mcp: FastMCP, default_folder_path: str = TEAM_FOLDERS_ROOT) -> None:
+    """Register the Drive tools; folder parameters default to `default_folder_path`."""
+
     @mcp.tool(name="drive_list_files", annotations=READ_ONLY, tags={"drive"})
     async def drive_list_files(
         ctx: Context,
-        folder_path: DrivePath = "/mydrive",
+        folder_path: DrivePath = default_folder_path,
         limit: Annotated[
             int, Field(ge=1, le=1000, description="Maximum number of items to return")
         ] = 100,
@@ -130,8 +147,8 @@ def register_drive_tools(mcp: FastMCP) -> None:
         path: Annotated[
             str,
             Field(
-                description="File or folder path, e.g. '/mydrive/reports/Q1.osheet', "
-                "or a numeric file ID"
+                description="File or folder, e.g. '/team-folders/NAME/reports/Q1.osheet', "
+                "a path relative to the default folder, or a numeric file ID"
             ),
         ],
     ) -> DriveFileInfo:
@@ -146,14 +163,18 @@ def register_drive_tools(mcp: FastMCP) -> None:
         ctx: Context,
         query: Annotated[str, Field(min_length=1, description="Search keyword")],
         folder_path: Annotated[
-            str, Field(description="Scope the search to this path")
-        ] = "/mydrive",
+            str,
+            Field(
+                description="Scope the search to this folder of a team folder "
+                "(absolute or relative to the default folder)"
+            ),
+        ] = default_folder_path,
         extension: Annotated[
             str | None, Field(description="Filter by extension, e.g. 'osheet', 'odoc', 'pdf'")
         ] = None,
         limit: Annotated[int, Field(ge=1, le=200)] = 50,
     ) -> DriveFileList:
-        """Search for files across Synology Drive by name or keyword.
+        """Search for files in a Synology Drive team folder by name or keyword.
 
         Supports an optional extension filter.
         """
@@ -217,9 +238,7 @@ def register_drive_tools(mcp: FastMCP) -> None:
     @mcp.tool(name="drive_upload_file", annotations=WRITE, tags={"drive"})
     async def drive_upload_file(
         ctx: Context,
-        dest_folder_path: Annotated[
-            str, Field(description="Destination folder, e.g. '/mydrive/uploads'")
-        ],
+        dest_folder_path: FolderPath,
         file_name: Annotated[
             str, Field(description="File name including extension, e.g. 'report.pdf'")
         ],
@@ -251,7 +270,7 @@ def register_drive_tools(mcp: FastMCP) -> None:
     @mcp.tool(name="drive_create_folder", annotations=WRITE, tags={"drive"})
     async def drive_create_folder(
         ctx: Context,
-        folder_path: Annotated[str, Field(description="Parent folder, e.g. '/mydrive/projects'")],
+        folder_path: FolderPath,
         name: Annotated[str, Field(description="New folder name")],
         force_parent: Annotated[bool, Field(description="Create missing parent folders")] = False,
     ) -> DriveFolderResult:
